@@ -59,6 +59,14 @@ Usage
     - additional command-line arguments are available to further customize the
       program's behavior, for further information on these, run the program 
       with the `--help` argument
+
+    - you can set defaults without editing launchers by using environment
+      variables prefixed with `ZEPHYR_` (for example `ZEPHYR_ADDRESS`,
+      `ZEPHYR_STREAM`, `ZEPHYR_TIMEOUT`, `ZEPHYR_STREAMPREFIX`).
+    - you can also provide `--config=/path/to/config.ini` (or set
+      `ZEPHYR_CONFIG`) and place defaults in a `[zephyr]` section, e.g.:
+      `address`, `port`, `stream`, `loglevel`, `streamprefix`, `timeout`,
+      `localtime`.
     
 Emitted Streams
 ===============

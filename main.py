@@ -4,6 +4,8 @@ import logging
 import datetime
 import asyncio
 import argparse
+import configparser
+import os
 
 import pylsl
 
@@ -13,11 +15,38 @@ from core.protocol import *
 logger = logging.getLogger(__name__)
 
 
+ENV_PREFIX = 'ZEPHYR_'
+DEFAULT_CONFIG_PATH = os.path.expanduser('~/.config/zephyr-bioharness/config.ini')
+
+
 def add_manufacturer(desc):
     """Add manufacturer into to a stream's desc"""
     acq = desc.append_child('acquisition')
     acq.append_child_value('manufacturer', 'Medtronic')
     acq.append_child_value('model', 'Zephyr BioHarness')
+
+
+def _env(name):
+    return f'{ENV_PREFIX}{name.upper()}'
+
+
+def _load_config(path):
+    config = configparser.ConfigParser()
+    if path and os.path.exists(path):
+        config.read(path)
+    return config
+
+
+def _resolve_option(args, config, key, *, cast=str):
+    cli_value = getattr(args, key)
+    if cli_value is not None:
+        return cast(cli_value)
+    env_value = os.getenv(_env(key))
+    if env_value is not None:
+        return cast(env_value)
+    if config.has_option('zephyr', key):
+        return cast(config.get('zephyr', key))
+    return None
 
 
 # noinspection PyUnusedLocal
@@ -236,43 +265,50 @@ async def init():
         # parse args
         p = argparse.ArgumentParser(
             description='Stream data from the Zephyr BioHarness.')
-        p.add_argument('--address', help="Bluetooth MAC address of the device "
-                                         "to use (autodiscover if not given).",
-                       default='')
-        p.add_argument('--port', help='Bluetooth port of the device (rarely '
-                                      'used).',
-                       default=1)
-        p.add_argument('--stream', help='Comma-separated list of data to stream (no spaces).'
-                                        'Note that using unnecessary streams will '
-                                        'likely drain the battery faster.',
-                       default=','.join(enablers.keys()))
-        p.add_argument('--loglevel', help="Logging level (DEBUG, INFO, WARN, ERROR).",
-                       default='INFO', choices=['DEBUG', 'INFO', 'WARN', 'ERROR'])
-        p.add_argument('--streamprefix', help='Stream name prefix. This is pre-pended '
-                                              'to the name of all LSL streams.',
-                       default='Zephyr')
-        p.add_argument('--timeout', help='Command timeout. If a command takes longer '
-                                         'than this many seconds to succeed or fail, '
-                                         'an error is raised and the app exits.',
-                       default=20)
-        p.add_argument('--localtime', help="Whether event time stamps are in "
-                                           "local time (otherwise UTC is assumed).",
-                       default='1', choices=['0', '1'])
+        p.add_argument('--config', default=None,
+                       help='Config file path. Defaults to ~/.config/zephyr-bioharness/config.ini if present.')
+        p.add_argument('--address', default=None,
+                       help='Bluetooth MAC address of the device to use (autodiscover if not given).')
+        p.add_argument('--port', default=None, type=int,
+                       help='Bluetooth port of the device (rarely used).')
+        p.add_argument('--stream', default=None,
+                       help='Comma-separated list of data to stream (no spaces). Note that using unnecessary streams '
+                            'will likely drain the battery faster.')
+        p.add_argument('--loglevel', default=None, choices=['DEBUG', 'INFO', 'WARN', 'ERROR'],
+                       help='Logging level (DEBUG, INFO, WARN, ERROR).')
+        p.add_argument('--streamprefix', default=None,
+                       help='Stream name prefix. This is pre-pended to the name of all LSL streams.')
+        p.add_argument('--timeout', default=None, type=int,
+                       help='Command timeout in seconds. Exits on timeout.')
+        p.add_argument('--localtime', default=None, choices=['0', '1'],
+                       help='Whether event time stamps are in local time (otherwise UTC is assumed).')
         args = p.parse_args()
 
+        config_path = args.config or os.getenv(_env('config')) or DEFAULT_CONFIG_PATH
+        config = _load_config(config_path)
+        resolved = {
+            'address': _resolve_option(args, config, 'address') or '',
+            'port': _resolve_option(args, config, 'port', cast=int) or 1,
+            'stream': _resolve_option(args, config, 'stream') or ','.join(enablers.keys()),
+            'loglevel': _resolve_option(args, config, 'loglevel') or 'INFO',
+            'streamprefix': _resolve_option(args, config, 'streamprefix') or 'Zephyr',
+            'timeout': _resolve_option(args, config, 'timeout', cast=int) or 20,
+            'localtime': _resolve_option(args, config, 'localtime') or '1',
+        }
+
         # set up logging
-        logging.basicConfig(level=logging.getLevelName(args.loglevel),
+        logging.basicConfig(level=logging.getLevelName(resolved['loglevel']),
                             format='%(asctime)s %(levelname)s: %(message)s')
         logger.info("starting up...")
 
         # sanity checking
-        modalities = args.stream.split(',')
+        modalities = resolved['stream'].split(',')
         unknown = set(modalities) - set(enablers.keys())
         if unknown:
             raise ValueError(f"Unknown modalities to stream: {unknown}")
 
         # connect to bioharness
-        link = BioHarness(args.address, port=int(args.port), timeout=int(args.timeout))
+        link = BioHarness(resolved['address'], port=resolved['port'], timeout=resolved['timeout'])
         infos = await link.get_infos()
         info_str = '\n'.join([f' * {k}: {v}' for k, v in infos.items()])
         logger.info(f"Device info is:\n{info_str}")
@@ -283,8 +319,8 @@ async def init():
         for mod in modalities:
             logger.info(f"  enabling {mod}...")
             enabler = enablers[mod]
-            await enabler(link, nameprefix=args.streamprefix,
-                          idprefix=id_prefix, **vars(args))
+            await enabler(link, nameprefix=resolved['streamprefix'],
+                          idprefix=id_prefix, **resolved)
 
         logger.info('Now streaming...')
 
